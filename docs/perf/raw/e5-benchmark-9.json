@@ -1,0 +1,388 @@
+{
+  "fecha": "2026-11-16T02:48:03.336Z",
+  "repeticiones": 5,
+  "resultados": [
+    {
+      "id": "F1",
+      "nombre": "Abrir aplicaciones",
+      "descripcion": "Apertura de una aplicación autorizada vía IPC nativo + lista blanca.",
+      "caso": "Abre la calculadora",
+      "tipo": "text",
+      "intent": {
+        "type": "open_authorized_app",
+        "app": "Calculadora"
+      },
+      "mediciones": [
+        {
+          "id": "F1",
+          "label": "Abrir aplicaciones",
+          "tiempos": [
+            1.146,
+            0.046,
+            0.036,
+            0.02,
+            0.024
+          ],
+          "mediana": 0.036,
+          "min": 0.02,
+          "max": 1.146,
+          "stats": {
+            "mediana": 0.036,
+            "min": 0.02,
+            "max": 1.146,
+            "promedio": 0.254,
+            "desvStd": 0.446,
+            "rango": 1.126
+          }
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "nombre": "Buscar información en internet",
+      "descripcion": "Búsqueda web (web_search en Rust) + síntesis con modelo de chat.",
+      "caso": "Busca el precio del dólar en internet",
+      "tipo": "text",
+      "intent": {
+        "type": "conversation"
+      },
+      "nota": "Medición de orquestación con intent simulado (sin red real).",
+      "mediciones": [
+        {
+          "id": "F2",
+          "label": "Buscar información en internet",
+          "tiempos": [
+            0.997,
+            0.042,
+            0.034,
+            0.019,
+            0.019
+          ],
+          "mediana": 0.034,
+          "min": 0.019,
+          "max": 0.997,
+          "stats": {
+            "mediana": 0.034,
+            "min": 0.019,
+            "max": 0.997,
+            "promedio": 0.222,
+            "desvStd": 0.388,
+            "rango": 0.978
+          }
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "nombre": "Crear archivos y carpetas",
+      "descripcion": "Preparación de operación de escritura y solicitud de confirmación (no escribe en disco).",
+      "casos": [
+        {
+          "label": "Crear carpeta",
+          "texto": "Crea una carpeta llamada Pruebas en Documentos",
+          "intent": {
+            "type": "create_folder",
+            "path": "C:\\Users\\test\\Documents\\Pruebas"
+          }
+        },
+        {
+          "label": "Crear archivo",
+          "texto": "Crea un archivo notas.txt en Documentos",
+          "intent": {
+            "type": "create_file",
+            "path": "C:\\Users\\test\\Documents\\notas.txt"
+          }
+        }
+      ],
+      "tipo": "multi-text",
+      "mediciones": [
+        {
+          "id": "F3",
+          "label": "Crear carpeta",
+          "tiempos": [
+            1.129,
+            0.038,
+            0.027,
+            0.014,
+            0.017
+          ],
+          "mediana": 0.027,
+          "min": 0.014,
+          "max": 1.129,
+          "stats": {
+            "mediana": 0.027,
+            "min": 0.014,
+            "max": 1.129,
+            "promedio": 0.245,
+            "desvStd": 0.442,
+            "rango": 1.115
+          }
+        },
+        {
+          "id": "F3",
+          "label": "Crear archivo",
+          "tiempos": [
+            0.985,
+            0.036,
+            0.026,
+            0.013,
+            0.019
+          ],
+          "mediana": 0.026,
+          "min": 0.013,
+          "max": 0.985,
+          "stats": {
+            "mediana": 0.026,
+            "min": 0.013,
+            "max": 0.985,
+            "promedio": 0.216,
+            "desvStd": 0.385,
+            "rango": 0.972
+          }
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "nombre": "Buscar archivos y carpetas",
+      "descripcion": "Búsqueda BFS en raíces autorizadas, con filtro y orden de resultados.",
+      "casos": [
+        {
+          "label": "Buscar archivo",
+          "texto": "Busca tesis.pdf en documentos",
+          "intent": {
+            "type": "find_files",
+            "query": "tesis.pdf",
+            "scope": "documents",
+            "foldersOnly": false
+          }
+        },
+        {
+          "label": "Buscar carpeta",
+          "texto": "Busca la carpeta Andi",
+          "intent": {
+            "type": "find_files",
+            "query": "Andi",
+            "foldersOnly": true
+          }
+        }
+      ],
+      "tipo": "multi-text",
+      "mediciones": [
+        {
+          "id": "F4",
+          "label": "Buscar archivo",
+          "tiempos": [
+            1.107,
+            0.06,
+            0.034,
+            0.021,
+            0.024
+          ],
+          "mediana": 0.034,
+          "min": 0.021,
+          "max": 1.107,
+          "stats": {
+            "mediana": 0.034,
+            "min": 0.021,
+            "max": 1.107,
+            "promedio": 0.249,
+            "desvStd": 0.429,
+            "rango": 1.086
+          }
+        },
+        {
+          "id": "F4",
+          "label": "Buscar carpeta",
+          "tiempos": [
+            1.233,
+            0.057,
+            0.034,
+            0.022,
+            0.024
+          ],
+          "mediana": 0.034,
+          "min": 0.022,
+          "max": 1.233,
+          "stats": {
+            "mediana": 0.034,
+            "min": 0.022,
+            "max": 1.233,
+            "promedio": 0.274,
+            "desvStd": 0.48,
+            "rango": 1.211
+          }
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "nombre": "Consultar información básica del sistema",
+      "descripcion": "Lectura de hardware/OS/discos en backend y formateo de reporte.",
+      "caso": "Dame un resumen del sistema",
+      "tipo": "text",
+      "intent": {
+        "type": "system_info",
+        "topic": "resumen"
+      },
+      "mediciones": [
+        {
+          "id": "F5",
+          "label": "Consultar información básica del sistema",
+          "tiempos": [
+            1.213,
+            0.142,
+            0.045,
+            0.026,
+            0.027
+          ],
+          "mediana": 0.045,
+          "min": 0.026,
+          "max": 1.213,
+          "stats": {
+            "mediana": 0.045,
+            "min": 0.026,
+            "max": 1.213,
+            "promedio": 0.291,
+            "desvStd": 0.463,
+            "rango": 1.187
+          }
+        }
+      ]
+    },
+    {
+      "id": "F6",
+      "nombre": "Mover carpetas y archivos",
+      "descripcion": "Preparación de movimiento con confirmación explícita (no modifica disco).",
+      "caso": "Mueve notas.txt a la carpeta Pruebas en Documentos",
+      "tipo": "text",
+      "intent": {
+        "type": "move_files",
+        "sources": [
+          "C:\\Users\\test\\Documents\\notas.txt"
+        ],
+        "destination": "C:\\Users\\test\\Documents\\Pruebas"
+      },
+      "mediciones": [
+        {
+          "id": "F6",
+          "label": "Mover carpetas y archivos",
+          "tiempos": [
+            1.356,
+            0.053,
+            0.037,
+            0.015,
+            0.02
+          ],
+          "mediana": 0.037,
+          "min": 0.015,
+          "max": 1.356,
+          "stats": {
+            "mediana": 0.037,
+            "min": 0.015,
+            "max": 1.356,
+            "promedio": 0.296,
+            "desvStd": 0.53,
+            "rango": 1.341
+          }
+        }
+      ]
+    },
+    {
+      "id": "F7",
+      "nombre": "Consultar el historial de las acciones",
+      "descripcion": "Lectura y formateo del historial/auditoría.",
+      "caso": "¿Qué hiciste hoy?",
+      "tipo": "text",
+      "intent": {
+        "type": "action_history",
+        "action": "",
+        "limit": 25
+      },
+      "mediciones": [
+        {
+          "id": "F7",
+          "label": "Consultar el historial de las acciones",
+          "tiempos": [
+            1.289,
+            0.06,
+            0.041,
+            0.037,
+            0.025
+          ],
+          "mediana": 0.041,
+          "min": 0.025,
+          "max": 1.289,
+          "stats": {
+            "mediana": 0.041,
+            "min": 0.025,
+            "max": 1.289,
+            "promedio": 0.29,
+            "desvStd": 0.499,
+            "rango": 1.264
+          }
+        }
+      ]
+    },
+    {
+      "id": "F8",
+      "nombre": "Detener y cancelar tareas",
+      "descripcion": "Cancelación de una tarea en vuelo (invalidación + checkpoints).",
+      "tipo": "cancel",
+      "mediciones": [
+        {
+          "id": "F8",
+          "label": "Detener y cancelar tareas",
+          "tiempos": [
+            91.3,
+            94.426,
+            93.377,
+            93.781,
+            94.226
+          ],
+          "mediana": 93.781,
+          "min": 91.3,
+          "max": 94.426,
+          "stats": {
+            "mediana": 93.781,
+            "min": 91.3,
+            "max": 94.426,
+            "promedio": 93.422,
+            "desvStd": 1.121,
+            "rango": 3.126
+          }
+        }
+      ]
+    },
+    {
+      "id": "F9",
+      "nombre": "Estado del asistente",
+      "descripcion": "Consulta/transición del estado observable del asistente/controlador.",
+      "tipo": "state",
+      "mediciones": [
+        {
+          "id": "F9",
+          "label": "Estado del asistente",
+          "tiempos": [
+            0.028,
+            0.002,
+            0.001,
+            0.001,
+            0.001
+          ],
+          "mediana": 0.001,
+          "min": 0.001,
+          "max": 0.028,
+          "stats": {
+            "mediana": 0.001,
+            "min": 0.001,
+            "max": 0.028,
+            "promedio": 0.007,
+            "desvStd": 0.011,
+            "rango": 0.027
+          }
+        }
+      ]
+    }
+  ]
+}

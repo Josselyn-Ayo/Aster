@@ -135,3 +135,53 @@ describe("E4 · orquestación del controlador", () => {
     await runBench("E4-AsterController", bench);
   });
 });
+
+/**
+ * E5 — Tiempo de cancelación de tarea en `AsterController`.
+ *
+ * Mide el coste de `cancelTask()` invocándose 5 veces para obtener
+ * tiempos de promedio, máximo y mínimo. Esto cubre la HU-008
+ * "Detener y cancelar tareas".
+ */
+function runCancelTask(text: string): Promise<void> {
+  const controller = new AsterController();
+  controller.setSpeech(speech);
+  return controller.sendText(text);
+}
+
+/**
+ * Ejecutar con `npm run bench`.
+ */
+
+describe("E5 · cancelación de tarea", () => {
+  it("5 repeticiones de cancelTask", async () => {
+    const bench = new Bench({ time: 1000, warmupTime: 100, retainSamples: true });
+
+    // Primera tarea: conversación (se cancela al interpretar)
+    bench.add("cancelTask - conversación", async () => {
+      await runCancelTask("cuéntame algo interesante");
+    });
+
+    // Segunda tarea: abrir app (se cancela después de interpretar)
+    bench.add("cancelTask - abrir app", async () => {
+      await runCancelTask("abre la calculadora");
+    });
+
+    // Tercera tarea: búsqueda de archivos (se cancela después de interpretar)
+    bench.add("cancelTask - buscar archivos", async () => {
+      await runCancelTask("busca tesis.pdf en documentos");
+    });
+
+    // Cuarta tarea: conversación corta
+    bench.add("cancelTask - corta", async () => {
+      await runCancelTask("hola");
+    });
+
+    // Quinta tarea: comando vacío (edge case)
+    bench.add("cancelTask - vacío", async () => {
+      await runCancelTask("");
+    });
+
+    await runBench("E5-AsterController-cancel", bench);
+  });
+});
