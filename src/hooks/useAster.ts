@@ -23,7 +23,9 @@ export interface UseAsterResult extends AsterSnapshot {
   listen: () => Promise<void>;
   stopListening: () => void;
   cancelSpeech: () => void;
+  stopSpeech: () => void;
   cancelTask: () => void;
+  stopTask: () => void;
   sendText: (text: string, meta?: SttMeta) => Promise<void>;
   clearConversation: () => void;
   refreshPolicy: () => Promise<void>;
@@ -89,9 +91,11 @@ export function useAster(): UseAsterResult {
     [controller],
   );
   const cancelTask = useCallback(() => controller.cancelTask(), [controller]);
+  const stopTask = useCallback(() => controller.stopTask(), [controller]);
   const listen = useCallback(() => controller.startListening(), [controller]);
   const stopListeningAction = useCallback(() => controller.stopListening(), [controller]);
   const cancelSpeechAction = useCallback(() => controller.cancelSpeech(), [controller]);
+  const stopSpeechAction = useCallback(() => controller.stopSpeech(), [controller]);
 
   return {
     ...snapshot,
@@ -99,7 +103,9 @@ export function useAster(): UseAsterResult {
     listen,
     stopListening: stopListeningAction,
     cancelSpeech: cancelSpeechAction,
+    stopSpeech: stopSpeechAction,
     cancelTask,
+    stopTask,
     sendText,
     clearConversation,
     refreshPolicy,

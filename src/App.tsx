@@ -244,9 +244,9 @@ function App() {
           metricIds={aster.metricIds}
           onRate={(messageId, vote) => void aster.rateMessage(messageId, vote)}
           speaking={aster.state === "speaking"}
-          onStopSpeech={aster.cancelSpeech}
+          onStopSpeech={aster.stopSpeech}
           busy={aster.busy}
-          onCancelTask={aster.cancelTask}
+          onStopTask={aster.cancelTask}
           hasApiKey={hasAnyKey}
           onConfigure={() => setShowSettings(true)}
           onReveal={(path) => aster.revealPath(path)}

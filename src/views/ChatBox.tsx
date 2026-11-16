@@ -29,8 +29,8 @@ interface ChatBoxProps {
   onConfigure: () => void;
   /** Hay una respuesta generándose: la tarea se puede cancelar (RR012). */
   busy: boolean;
-  /** Cancela la tarea en vuelo. */
-  onCancelTask: () => void;
+  /** Detiene la tarea antes del despacho de una automatización. */
+  onStopTask: () => void;
   /** Muestra una ruta autorizada en el Explorador. */
   onReveal: (path: string) => Promise<void>;
   /** Prepara el deshacer de un movimiento (con confirmación). */
@@ -425,7 +425,7 @@ export function ChatBox({
   hasApiKey,
   onConfigure,
   busy,
-  onCancelTask,
+  onStopTask,
   onReveal,
   onUndoMove,
 }: ChatBoxProps) {
@@ -551,7 +551,7 @@ export function ChatBox({
             )}
             {busy && !speaking && (
               <button
-                onClick={onCancelTask}
+                onClick={onStopTask}
                 title="Cancelar la tarea en curso"
                 aria-label="Cancelar la tarea en curso"
                 className="shrink-0 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-200 transition hover:bg-amber-400/20"

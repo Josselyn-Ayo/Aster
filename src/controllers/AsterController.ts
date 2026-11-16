@@ -104,6 +104,7 @@ function parentDir(path: string): string {
 
 const now = () => performance.now();
 const since = (start: number) => Math.round(now() - start);
+const AUTOMATION_PREPARE_MS = 500;
 
 /** Traduce la excepción de una llamada IPC a un mensaje comprensible. */
 function errorMessage(error: unknown): string {
@@ -241,6 +242,16 @@ export class AsterController {
     this.speech?.cancelSpeech();
   }
 
+  stopSpeech(): void {
+    this.speech?.cancelSpeech();
+    const lastAssistant = [...this.messages].reverse().find((message) => message.role === "assistant" && !message.streaming);
+    if (lastAssistant) {
+      this.patchMessage(lastAssistant.id, {
+        content: `${lastAssistant.content}\n\nSe ha detenido la ejecución.`,
+      });
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* Flujo principal                                                   */
   /* ---------------------------------------------------------------- */
@@ -305,6 +316,9 @@ export class AsterController {
             target: intent.action.target,
           };
           actionLabel = `automation:${action.kind}`;
+          // Ventana breve para que Detener pueda impedir el despacho IPC.
+          await new Promise((resolve) => setTimeout(resolve, AUTOMATION_PREPARE_MS));
+          if (!alive()) return;
           replyText = await executeAutomation(action);
           break;
         }
@@ -723,7 +737,7 @@ export class AsterController {
     const streaming = [...this.messages].reverse().find((m) => m.role === "assistant" && m.streaming);
     if (!streaming) return;
 
-    const text = "se detuvo la tarea";
+    const text = "se cancelo la tarea";
     this.finishAssistant(streaming.id, text);
     this.audit({
       action: "cancelled_task",
@@ -748,6 +762,11 @@ export class AsterController {
       utterance: "",
       error: null,
     });
+  }
+
+  /** Detiene la preparación de una automatización antes de despacharla al SO. */
+  stopTask(): void {
+    this.cancelTask();
   }
 
   /**
