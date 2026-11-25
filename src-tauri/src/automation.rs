@@ -63,9 +63,21 @@ pub fn launch_app(
     // «Abrir aplicación autorizada» en el perfil bloquea ambas vías.
     policy::ensure_permitted(&profile, "open_authorized_app")?;
     let Some(app) = policy::authorized_target_app(&profile, &app_name) else {
-        return Err(format!(
-            "«{app_name}» no está en la lista de aplicaciones autorizadas. Habilítala en Ajustes → Aplicaciones autorizadas."
-        ));
+        // Mismo criterio que `open_authorized_app`: primero se avisa de que la
+        // aplicación no existe; solo si existe se habla de autorizarla.
+        let installed = win::app_exists(&app_name);
+        let message = if installed {
+            format!(
+                "«{app_name}» está instalada, pero no autorizada. Habilítala en Ajustes → Aplicaciones autorizadas."
+            )
+        } else {
+            "No tienes esa aplicación en tu equipo.".to_string()
+        };
+        return Ok(AppLaunchOutcome {
+            status: if installed { "denied" } else { "error" }.to_string(),
+            message,
+            resolved_target: String::new(),
+        });
     };
     win::launch_authorized(&app.target).map(|resolved_target| AppLaunchOutcome {
         status: "success".to_string(),

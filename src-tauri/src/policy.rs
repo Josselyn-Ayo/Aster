@@ -305,6 +305,16 @@ pub fn open_authorized_app(
     ensure_permitted(&profile, "open_authorized_app")?;
 
     let Some(target) = authorized_target(&profile, &app_name) else {
+        // Antes de hablar de la lista blanca, comprobamos si la aplicación
+        // existe en el equipo: «no la tengo instalada» y «no la he autorizado»
+        // son dos problemas distintos y el usuario necesita saber cuál es.
+        if !win::app_exists(&app_name) {
+            return Ok(AppLaunchOutcome {
+                status: "error".to_string(),
+                message: "No tienes esa aplicación en tu equipo.".to_string(),
+                resolved_target: String::new(),
+            });
+        }
         let authorized: Vec<&str> = profile
             .allowed_apps
             .iter()
@@ -313,11 +323,11 @@ pub fn open_authorized_app(
             .collect();
         let message = if authorized.is_empty() {
             format!(
-                "«{app_name}» no está autorizada. Todavía no has autorizado ninguna aplicación: actívalas en Ajustes → Aplicaciones autorizadas."
+                "«{app_name}» está instalada, pero no autorizada. Todavía no has autorizado ninguna aplicación: actívalas en Ajustes → Aplicaciones autorizadas."
             )
         } else {
             format!(
-                "«{app_name}» no está autorizada. Puedes abrir: {}. Añádela en Ajustes → Aplicaciones autorizadas.",
+                "«{app_name}» está instalada, pero no autorizada. Puedes abrir: {}. Añádela en Ajustes → Aplicaciones autorizadas.",
                 authorized.join(", ")
             )
         };

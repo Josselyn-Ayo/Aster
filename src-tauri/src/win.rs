@@ -113,6 +113,72 @@ fn in_start_menu(app: &str) -> Option<PathBuf> {
     best
 }
 
+/// Normaliza un nombre de aplicación para compararlo de forma tolerante:
+/// minúsculas, sin acentos y con los separadores reducidos a un espacio.
+/// Así «Adobe Photoshop 2024» y «photoshop» se reconocen como la misma app.
+fn normalize_app_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        let plain = match ch {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            other => other,
+        };
+        if plain.is_alphanumeric() {
+            out.extend(plain.to_lowercase());
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// ¿Existe esa aplicación en el equipo?
+///
+/// Solo consulta el `PATH` y el menú Inicio: no lanza nada. Se usa para
+/// distinguir «no la tengo instalada» de «la tengo, pero no la he autorizado»,
+/// que son dos mensajes distintos para el usuario.
+pub fn app_exists(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // 1) Ruta o ejecutable explícito («C:\…\app.exe», «notepad.exe»).
+    let candidate = Path::new(trimmed);
+    if candidate.extension().is_some() {
+        if candidate.is_file() || in_path(trimmed).is_some() {
+            return true;
+        }
+    }
+
+    // 2) Nombre común del sistema («calculadora», «bloc de notas»).
+    if let Some(exe) = system_target(trimmed) {
+        if in_path(exe).is_some() {
+            return true;
+        }
+    }
+
+    // 3) Acceso directo exacto del menú Inicio.
+    if in_start_menu(trimmed).is_some() {
+        return true;
+    }
+
+    // 4) Coincidencia tolerante con lo detectado en el menú Inicio.
+    let needle = normalize_app_name(trimmed);
+    if needle.len() < 3 {
+        return false;
+    }
+    scan_start_menu_apps().iter().any(|app| {
+        let hay = normalize_app_name(&app.display_name);
+        hay.len() >= 3 && (hay == needle || hay.contains(&needle) || needle.contains(&hay))
+    })
+}
+
 /** Resuelve un destino de la lista blanca a una ruta real del sistema. */
 pub fn resolve_target(target: &str) -> Result<PathBuf, String> {
     let trimmed = target.trim();
@@ -358,4 +424,28 @@ pub fn battery_report() -> Option<BatteryReport> {
         percent,
         minutes_remaining: minutes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{app_exists, normalize_app_name};
+
+    #[test]
+    fn normaliza_nombres_con_acentos_y_sufijos() {
+        assert_eq!(normalize_app_name("Adobe Photoshop 2024"), "adobe photoshop 2024");
+        assert_eq!(normalize_app_name("  Bloc de Notas "), "bloc de notas");
+        assert_eq!(normalize_app_name("Cámara"), "camara");
+        assert_eq!(normalize_app_name("Música (x64)"), "musica x64");
+    }
+
+    #[test]
+    fn un_nombre_vacio_no_existe() {
+        assert!(!app_exists(""));
+        assert!(!app_exists("   "));
+    }
+
+    #[test]
+    fn una_aplicacion_inventada_no_existe() {
+        assert!(!app_exists("AsterAppQueNoExiste12345"));
+    }
 }

@@ -362,11 +362,20 @@ export class AsterController {
           }
           const outcome = await aster.openAuthorizedApp(intent.app);
           replyText = outcome.message;
+          // «denied» (existe pero no autorizada) y «error» (no instalada o
+          // Windows falló) no son éxitos: se marcan como fallo para que la
+          // métrica y la auditoría reflejen lo que realmente pasó.
+          failed = outcome.status !== "success";
           this.audit({
             action: actionLabel,
             target: intent.app,
             summary: replyText,
-            status: "success",
+            status:
+              outcome.status === "success"
+                ? "success"
+                : outcome.status === "denied"
+                  ? "denied"
+                  : "error",
             origin,
             latencyMs: since(executeStart),
           });

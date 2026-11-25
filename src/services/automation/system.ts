@@ -20,9 +20,12 @@ export async function executeAutomation(action: AutomationAction): Promise<strin
     case "spotify":
       await invoke("play_spotify", { uriOrQuery: action.target.trim() });
       return `Abriendo en Spotify: "${action.target}"`;
-    case "launch_app":
-      await invoke("launch_app", { appName: action.target });
-      return `Lanzando la aplicación: "${action.target}"`;
+    case "launch_app": {
+      const outcome = (await invoke("launch_app", { appName: action.target })) as
+        | { message?: string; status?: string }
+        | undefined;
+      return outcome?.message ?? `Lanzando la aplicación: "${action.target}"`;
+    }
     case "open_url": {
       const trimmed = action.target.trim();
       if (!/^https?:\/\//i.test(trimmed)) {
@@ -30,13 +33,19 @@ export async function executeAutomation(action: AutomationAction): Promise<strin
           await invoke("open_url", { url: `https://${trimmed}` });
           return `Abriendo: "https://${trimmed}"`;
         }
-        // Si no es URL, intentar abrir como aplicación autorizada
+        // Si no es URL, intentar abrir como aplicación autorizada. El backend
+        // responde con un mensaje claro cuando la app no está instalada o no
+        // está autorizada, así que se devuelve tal cual.
         try {
-          const outcome = (await invoke("open_authorized_app", { appName: trimmed })) as { message?: string };
+          const outcome = (await invoke("open_authorized_app", { appName: trimmed })) as {
+            message?: string;
+          };
           return outcome?.message ?? `Lanzando la aplicación: "${trimmed}"`;
         } catch {
-          await invoke("launch_app", { appName: trimmed });
-          return `Lanzando la aplicación: "${trimmed}"`;
+          const outcome = (await invoke("launch_app", { appName: trimmed })) as
+            | { message?: string }
+            | undefined;
+          return outcome?.message ?? `Lanzando la aplicación: "${trimmed}"`;
         }
       }
       await invoke("open_url", { url: trimmed });
