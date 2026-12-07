@@ -198,7 +198,120 @@ function SystemReportCard({ report }: { report: SystemReport }) {
   );
 }
 
-/** Resultados de find_files con botón "Revelar" por elemento. */
+/** Iconos de archivo (trazos de Lucide, inline para no añadir dependencias). */
+function FileGlyph({
+  kind,
+  size = 23,
+  className,
+}: {
+  kind: "text" | "sheet" | "image" | "folder" | "file";
+  size?: number;
+  className?: string;
+}) {
+  const paths: Record<typeof kind, ReactNode> = {
+    text: (
+      <>
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+        <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+        <path d="M10 9H8" />
+        <path d="M16 13H8" />
+        <path d="M16 17H8" />
+      </>
+    ),
+    sheet: (
+      <>
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+        <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+        <path d="M8 13h2" />
+        <path d="M14 13h2" />
+        <path d="M8 17h2" />
+        <path d="M14 17h2" />
+      </>
+    ),
+    image: (
+      <>
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+        <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+        <circle cx="10" cy="12" r="2" />
+        <path d="m20 17-1.3-1.3a2.4 2.4 0 0 0-3.4 0L9 22" />
+      </>
+    ),
+    folder: (
+      <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+    ),
+    file: (
+      <>
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+        <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      </>
+    ),
+  };
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      {paths[kind]}
+    </svg>
+  );
+}
+
+/** Clasifica el resultado de find_files para elegir icono y etiqueta de tipo. */
+function describeHit(hit: FileHit): {
+  kind: "text" | "sheet" | "image" | "folder" | "file";
+  label: string;
+  tone: string;
+} {
+  if (hit.isDirectory) {
+    return { kind: "folder", label: "Carpeta", tone: "text-aster-accent2" };
+  }
+  const ext = hit.name.includes(".")
+    ? hit.name.split(".").pop()!.toLowerCase()
+    : "";
+  if (["xls", "xlsx", "xlsm", "csv", "ods"].includes(ext)) {
+    return { kind: "sheet", label: "Hoja de cálculo", tone: "text-emerald-400" };
+  }
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "tif", "tiff"].includes(ext)) {
+    return { kind: "image", label: "Imagen", tone: "text-aster-accent3" };
+  }
+  if (["pdf"].includes(ext)) {
+    return { kind: "text", label: "PDF", tone: "text-sky-400" };
+  }
+  if (["doc", "docx", "odt", "rtf"].includes(ext)) {
+    return { kind: "text", label: "Word", tone: "text-sky-400" };
+  }
+  if (["ppt", "pptx", "odp"].includes(ext)) {
+    return { kind: "text", label: "PowerPoint", tone: "text-orange-400" };
+  }
+  if (["txt", "md", "log", "json", "xml", "html", "htm"].includes(ext)) {
+    return { kind: "text", label: ext.toUpperCase() || "Texto", tone: "text-aster-accent" };
+  }
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) {
+    return { kind: "file", label: "Comprimido", tone: "text-aster-muted" };
+  }
+  if (["mp3", "wav", "ogg", "flac", "m4a"].includes(ext)) {
+    return { kind: "file", label: "Audio", tone: "text-aster-accent2" };
+  }
+  if (["mp4", "mkv", "avi", "mov", "webm"].includes(ext)) {
+    return { kind: "file", label: "Vídeo", tone: "text-aster-accent3" };
+  }
+  return {
+    kind: "file",
+    label: ext ? ext.toUpperCase() : "Archivo",
+    tone: "text-aster-muted",
+  };
+}
+
+/** Resultados de find_files en tarjetas: al pulsar una, se revela en el Explorador. */
 function FileHitsList({
   hits,
   onReveal,
@@ -223,43 +336,71 @@ function FileHitsList({
   };
 
   return (
-    <div className="mt-2 select-text rounded-xl border border-aster-border bg-aster-bg p-2 text-xs">
-      <ul className="space-y-1">
-        {shown.map((hit) => (
-          <li
-            key={hit.path}
-            className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-aster-surface2"
-          >
-            <span className="min-w-0">
-              <span className="block truncate text-aster-text">
-                {hit.isDirectory ? "📁 " : "📄 "}
-                {hit.name}
-              </span>
-              <span className="block truncate text-[11px] text-aster-muted">
-                {hit.path} · {hit.sizeLabel}
-              </span>
-            </span>
+    <section className="mt-3 w-full select-text space-y-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-sm font-semibold text-aster-text">Resultados de búsqueda</h2>
+        <span className="hidden text-[11px] text-aster-muted sm:block">
+          Pulsa una tarjeta para revelarla en el Explorador
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {shown.map((hit) => {
+          const info = describeHit(hit);
+          return (
             <button
+              key={hit.path}
               onClick={() => void reveal(hit.path)}
-              title="Mostrar en el Explorador"
-              className="shrink-0 rounded-lg border border-aster-border px-2 py-1 text-[11px] text-aster-muted transition hover:bg-aster-surface hover:text-aster-text"
+              title={hit.path}
+              className="group overflow-hidden rounded-xl border border-aster-border bg-aster-surface text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-aster-accent hover:shadow-lg hover:shadow-aster-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aster-accent"
             >
-              Revelar
+              {/* Vista previa */}
+              <span className="flex h-[132px] items-center justify-center overflow-hidden bg-aster-bg">
+                <span className="flex flex-col items-center gap-2 px-3 text-center">
+                  <FileGlyph
+                    kind={info.kind}
+                    size={35}
+                    className={`${info.tone} opacity-80 transition group-hover:opacity-100`}
+                  />
+                  <span className="text-[11px] text-aster-muted">
+                    {hit.isDirectory ? "Carpeta" : "Vista previa no disponible"}
+                  </span>
+                </span>
+              </span>
+
+              {/* Información inferior */}
+              <span className="flex h-[64px] items-center gap-3 border-t border-aster-border/70 px-4">
+                <FileGlyph kind={info.kind} size={23} className={`shrink-0 ${info.tone}`} />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold text-aster-text">
+                    {hit.name}
+                  </span>
+                  <span className="block truncate text-[11px] text-aster-muted">
+                    {info.label} · {hit.sizeLabel}
+                  </span>
+                </span>
+              </span>
             </button>
-          </li>
-        ))}
-      </ul>
+          );
+        })}
+      </div>
+
+      {hits.length === 0 && (
+        <p className="py-8 text-center text-sm text-aster-muted">
+          No se encontraron archivos.
+        </p>
+      )}
       {hits.length > shown.length && (
-        <p className="px-2 pt-1 text-[11px] text-aster-muted">
+        <p className="text-[11px] text-aster-muted">
           +{hits.length - shown.length} más (ver el texto de arriba).
         </p>
       )}
       {notice && (
-        <p className={`px-2 pt-1 text-[11px] ${failed ? "text-red-300" : "text-aster-accent2"}`}>
+        <p className={`text-[11px] ${failed ? "text-red-300" : "text-aster-accent2"}`}>
           {notice}
         </p>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -307,7 +448,14 @@ function Bubble({
 
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
-      <div className="max-w-[92%] sm:max-w-[78%]">
+      {/* Con resultados de archivos la tarjeta ocupa todo el ancho para que la rejilla respire. */}
+      <div
+        className={
+          message.fileHits?.length
+            ? "w-full max-w-full"
+            : "max-w-[92%] sm:max-w-[78%]"
+        }
+      >
         <div
           className={`select-text cursor-text whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-md ${
             isUser
