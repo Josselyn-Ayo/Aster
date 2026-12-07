@@ -17,6 +17,7 @@ import {
   auditList,
   cancelFileOperation,
   confirmFileOperation,
+  filePreview,
   findFiles,
   openAuthorizedApp,
   prepareFileOperation,
@@ -57,6 +58,13 @@ describe("contrato IPC de las 8 acciones", () => {
         limit: 10,
         foldersOnly: false,
       },
+    });
+  });
+
+  it("3b. file_preview pide la miniatura por ruta", async () => {
+    await filePreview("C:\\Docs\\foto.jpg");
+    expect(invokeMock).toHaveBeenCalledWith("file_preview", {
+      path: "C:\\Docs\\foto.jpg",
     });
   });
 

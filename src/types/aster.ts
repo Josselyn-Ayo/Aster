@@ -125,6 +125,14 @@ export interface FileHit {
   scope: string;
 }
 
+/** Vista previa generada por el backend para un resultado de `find_files`. */
+export interface FilePreview {
+  /** Miniatura lista para `src` (`data:image/jpeg;base64,...`). */
+  dataUrl?: string | null;
+  /** Primeras líneas de un archivo de texto. */
+  text?: string | null;
+}
+
 /** Operación de escritura pendiente de confirmar. */
 export type FileOpRequest =
   | { kind: "createFolder"; path: string }

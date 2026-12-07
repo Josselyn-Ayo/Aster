@@ -15,6 +15,7 @@ import type {
   FileHit,
   FileOpOutcome,
   FileOpRequest,
+  FilePreview,
   PendingOperation,
   RootEntry,
   SystemReport,
@@ -70,6 +71,14 @@ export function findFiles(args: FindFilesArgs): Promise<FileHit[]> {
       foldersOnly: args.foldersOnly ?? false,
     },
   });
+}
+
+/**
+ * Miniatura (imágenes) o fragmento (texto) de un archivo concreto.
+ * Se pide por tarjeta, así la búsqueda no paga el coste de generar previews.
+ */
+export function filePreview(path: string): Promise<FilePreview> {
+  return invoke("file_preview", { path });
 }
 
 /* ------------------------------------------------------------------ */

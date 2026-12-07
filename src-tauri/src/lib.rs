@@ -99,6 +99,7 @@ pub fn run() {
             policy::open_authorized_app,
             sysreport::system_report,
             files::find_files,
+            files::file_preview,
             files::reveal_in_folder,
             files::prepare_file_operation,
             files::confirm_file_operation,

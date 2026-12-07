@@ -8,8 +8,12 @@
 //! [`confirm_file_operation`]. Además, al confirmar se **revalida** todo, por si
 //! el disco cambió entre la preparación y la aprobación.
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use image::imageops::FilterType;
+use serde::Serialize;
 use tauri::State;
 
 use crate::model::{
@@ -1045,6 +1049,201 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn text_preview_reads_only_the_head_of_the_file() {
+        let base = std::env::temp_dir().join(format!("aster_textprev_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("notas.txt");
+        std::fs::write(&file, "á".repeat(5000)).unwrap();
+
+        let text = text_preview(&file).unwrap();
+        assert_eq!(text.chars().count(), PREVIEW_TEXT_CHARS);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preview_of_images_returns_a_jpeg_data_url() {
+        let base = std::env::temp_dir().join(format!("aster_imgprev_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("foto.png");
+        // 1000 px de ancho: debe reducirse a PREVIEW_MAX_WIDTH.
+        image::RgbImage::from_pixel(1000, 400, image::Rgb([200, 40, 90]))
+            .save(&file)
+            .unwrap();
+
+        let preview = preview_of(&file).unwrap();
+        let data_url = preview.data_url.expect("debe traer miniatura");
+        assert!(data_url.starts_with("data:image/jpeg;base64,"));
+        assert!(preview.text.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preview_of_unsupported_extension_is_empty() {
+        let base = std::env::temp_dir().join(format!("aster_empty_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("contrato.docx");
+        std::fs::write(&file, b"binario").unwrap();
+
+        let preview = preview_of(&file).unwrap();
+        assert!(preview.data_url.is_none());
+        assert!(preview.text.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Vista previa de archivos                                            */
+/* ------------------------------------------------------------------ */
+
+/** Ancho máximo de la miniatura que se envía al frontend. */
+const PREVIEW_MAX_WIDTH: u32 = 480;
+/** Calidad del JPEG de la miniatura (0-100). */
+const PREVIEW_JPEG_QUALITY: u8 = 75;
+/** Tope de lectura para no decodificar archivos enormes en la vista previa. */
+const PREVIEW_MAX_INPUT_BYTES: u64 = 40 * 1024 * 1024;
+/** Caracteres que se muestran como vista previa de un archivo de texto. */
+const PREVIEW_TEXT_CHARS: usize = 700;
+
+/// Vista previa de un resultado de búsqueda.
+#[derive(Serialize)]
+pub struct FilePreview {
+    /// Imagen lista para usar en `src` (`data:image/jpeg;base64,...`).
+    #[serde(rename = "dataUrl")]
+    pub data_url: Option<String>,
+    /// Primeras líneas de un archivo de texto plano.
+    pub text: Option<String>,
+}
+
+impl FilePreview {
+    fn empty() -> Self {
+        Self {
+            data_url: None,
+            text: None,
+        }
+    }
+}
+
+/// Devuelve una miniatura de la imagen o un fragmento del texto del archivo.
+///
+/// Se genera bajo demanda (una llamada por tarjeta) para no penalizar la
+/// búsqueda: recorrer el disco debe seguir siendo barato. La ruta se revalida
+/// contra las carpetas autorizadas igual que `reveal_in_folder`.
+#[tauri::command]
+pub async fn file_preview(state: State<'_, AppState>, path: String) -> Result<FilePreview, String> {
+    paths::ensure_plain_text(&path, "ruta")?;
+    let profile = state.profile()?;
+    let allowed = paths::canonical_roots(&all_roots(&profile));
+    let resolved = paths::resolve_in_roots(&path, &allowed, false)?;
+    if !resolved.is_file() {
+        return Ok(FilePreview::empty());
+    }
+    preview_of(&resolved)
+}
+
+/// Elige la mejor vista previa posible según la extensión del archivo.
+fn preview_of(path: &Path) -> Result<FilePreview, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+    if meta.len() == 0 {
+        return Ok(FilePreview::empty());
+    }
+
+    match ext.as_str() {
+        // Formatos que el crate `image` decodifica: se reducen a miniatura JPEG.
+        "png" | "jpg" | "jpeg" => Ok(FilePreview {
+            data_url: Some(thumbnail_data_url(path)?),
+            text: None,
+        }),
+        // Formatos que WebView2 pinta directamente y que el crate no decodifica:
+        // se envían tal cual, con un tope de tamaño.
+        "gif" | "bmp" | "webp" => {
+            if meta.len() > PREVIEW_MAX_INPUT_BYTES {
+                return Ok(FilePreview::empty());
+            }
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("No se pudo leer la imagen: {e}"))?;
+            let mime = match ext.as_str() {
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                _ => "image/webp",
+            };
+            Ok(FilePreview {
+                data_url: Some(format!(
+                    "data:{mime};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )),
+                text: None,
+            })
+        }
+        "txt" | "md" | "log" | "csv" | "json" | "xml" => Ok(FilePreview {
+            data_url: None,
+            text: Some(text_preview(path)?),
+        }),
+        _ => Ok(FilePreview::empty()),
+    }
+}
+
+/// Reduce la imagen a `PREVIEW_MAX_WIDTH` y la codifica como JPEG en Base64.
+fn thumbnail_data_url(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+    if meta.len() > PREVIEW_MAX_INPUT_BYTES {
+        return Err("El archivo es demasiado grande para una vista previa.".to_string());
+    }
+
+    let image = image::open(path)
+        .map_err(|e| format!("No se pudo decodificar la imagen: {e}"))?;
+    let resized = if image.width() > PREVIEW_MAX_WIDTH {
+        let height = ((image.height() as f32 * PREVIEW_MAX_WIDTH as f32
+            / image.width() as f32)
+            .round() as u32)
+            .max(1);
+        image.resize_exact(PREVIEW_MAX_WIDTH, height, FilterType::Triangle)
+    } else {
+        image
+    };
+
+    let rgb = resized.to_rgb8();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buffer);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, PREVIEW_JPEG_QUALITY)
+        .encode_image(&rgb)
+        .map_err(|e| format!("No se pudo codificar la miniatura: {e}"))?;
+
+    Ok(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&buffer)
+    ))
+}
+
+/// Primeros caracteres de un archivo de texto, sin leerlo entero.
+fn text_preview(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+    // 4 KB cubren de sobra los caracteres que se muestran, incluso en UTF-8.
+    let mut buffer = Vec::new();
+    file.take(4096)
+        .read_to_end(&mut buffer)
+        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+    Ok(String::from_utf8_lossy(&buffer)
+        .chars()
+        .take(PREVIEW_TEXT_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string())
 }
 
 /* ------------------------------------------------------------------ */

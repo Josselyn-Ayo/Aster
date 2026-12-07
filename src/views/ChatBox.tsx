@@ -6,9 +6,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ChatMessage } from "../types";
-import type { FileHit, SystemReport } from "../types/aster";
+import type { FileHit, FilePreview, SystemReport } from "../types/aster";
 import { ASTER_ACTION_LABELS, type AsterAction } from "../types/aster";
 import { openUrl } from "../services/automation/system";
+import { filePreview } from "../services/aster/commands";
 import BlurText from "./bits/BlurText";
 import StarBorder from "./bits/StarBorder";
 
@@ -311,7 +312,114 @@ function describeHit(hit: FileHit): {
   };
 }
 
-/** Resultados de find_files en tarjetas: al pulsar una, se revela en el Explorador. */
+/** Tarjeta de un resultado: miniatura real, datos completos y botón «Revelar». */
+function FileCard({
+  hit,
+  onReveal,
+  onResult,
+}: {
+  hit: FileHit;
+  onReveal: (path: string) => Promise<void>;
+  onResult: (ok: boolean, message: string) => void;
+}) {
+  const info = describeHit(hit);
+  const [preview, setPreview] = useState<FilePreview | null>(null);
+  const [loading, setLoading] = useState(!hit.isDirectory);
+  const [revealing, setRevealing] = useState(false);
+
+  // La miniatura se pide al montar la tarjeta: la búsqueda no paga ese coste.
+  useEffect(() => {
+    if (hit.isDirectory) return;
+    let cancelled = false;
+    setLoading(true);
+    filePreview(hit.path)
+      .then((value) => {
+        if (!cancelled) setPreview(value);
+      })
+      .catch(() => {
+        // Sin miniatura (PDF, Office, archivo protegido…): queda el icono.
+        if (!cancelled) setPreview({});
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hit.path, hit.isDirectory]);
+
+  const reveal = async () => {
+    setRevealing(true);
+    try {
+      await onReveal(hit.path);
+      onResult(true, `«${hit.name}» abierto en el Explorador.`);
+    } catch (error) {
+      onResult(false, (error as Error).message);
+    } finally {
+      setRevealing(false);
+    }
+  };
+
+  return (
+    <div
+      title={hit.path}
+      className="group flex flex-col overflow-hidden rounded-xl border border-aster-border bg-aster-surface text-left shadow-sm transition-all hover:border-aster-accent hover:shadow-lg hover:shadow-aster-accent/10"
+    >
+      {/* Vista previa: la imagen se ve entera (object-contain), sin recortes. */}
+      <div className="flex h-[170px] items-center justify-center overflow-hidden bg-aster-bg">
+        {preview?.dataUrl ? (
+          <img
+            src={preview.dataUrl}
+            alt={`Vista previa de ${hit.name}`}
+            className="h-full w-full object-contain p-2"
+          />
+        ) : preview?.text ? (
+          <pre className="select-text h-full w-full overflow-hidden whitespace-pre-wrap break-words px-3 py-2 text-left font-mono text-[10px] leading-snug text-aster-muted">
+            {preview.text}
+          </pre>
+        ) : (
+          <div className="flex flex-col items-center gap-2 px-3 text-center">
+            <FileGlyph
+              kind={info.kind}
+              size={35}
+              className={`${info.tone} opacity-80 transition group-hover:opacity-100`}
+            />
+            <span className="text-[11px] text-aster-muted">
+              {loading
+                ? "Cargando vista previa…"
+                : hit.isDirectory
+                  ? "Carpeta"
+                  : "Vista previa no disponible"}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Información inferior completa, con el botón de revelar como antes. */}
+      <div className="flex min-h-[72px] items-center gap-3 border-t border-aster-border/70 px-3 py-2">
+        <FileGlyph kind={info.kind} size={23} className={`shrink-0 ${info.tone}`} />
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-semibold leading-snug text-aster-text">
+            {hit.name}
+          </p>
+          <p className="text-[11px] text-aster-muted">
+            {info.label} · {hit.sizeLabel}
+          </p>
+        </div>
+        <button
+          onClick={() => void reveal()}
+          disabled={revealing}
+          title="Mostrar en el Explorador"
+          className="shrink-0 self-end rounded-lg border border-aster-border px-2 py-1 text-[11px] text-aster-muted transition hover:bg-aster-surface2 hover:text-aster-text disabled:opacity-50"
+        >
+          {revealing ? "…" : "Revelar"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Resultados de find_files en tarjetas, todos los que devolvió la búsqueda. */
 function FileHitsList({
   hits,
   onReveal,
@@ -321,78 +429,35 @@ function FileHitsList({
 }) {
   const [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
-  const shown = hits.slice(0, 8);
 
-  const reveal = async (path: string) => {
-    setNotice("");
-    setFailed(false);
-    try {
-      await onReveal(path);
-      setNotice("Abierto en el Explorador.");
-    } catch (error) {
-      setFailed(true);
-      setNotice((error as Error).message);
-    }
+  const report = (ok: boolean, message: string) => {
+    setFailed(!ok);
+    setNotice(message);
   };
 
   return (
     <section className="mt-3 w-full select-text space-y-3">
       <div className="flex items-baseline justify-between gap-3">
         <h2 className="text-sm font-semibold text-aster-text">Resultados de búsqueda</h2>
-        <span className="hidden text-[11px] text-aster-muted sm:block">
-          Pulsa una tarjeta para revelarla en el Explorador
+        <span className="text-[11px] text-aster-muted">
+          {hits.length} {hits.length === 1 ? "resultado" : "resultados"}
         </span>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {shown.map((hit) => {
-          const info = describeHit(hit);
-          return (
-            <button
-              key={hit.path}
-              onClick={() => void reveal(hit.path)}
-              title={hit.path}
-              className="group overflow-hidden rounded-xl border border-aster-border bg-aster-surface text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-aster-accent hover:shadow-lg hover:shadow-aster-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aster-accent"
-            >
-              {/* Vista previa */}
-              <span className="flex h-[132px] items-center justify-center overflow-hidden bg-aster-bg">
-                <span className="flex flex-col items-center gap-2 px-3 text-center">
-                  <FileGlyph
-                    kind={info.kind}
-                    size={35}
-                    className={`${info.tone} opacity-80 transition group-hover:opacity-100`}
-                  />
-                  <span className="text-[11px] text-aster-muted">
-                    {hit.isDirectory ? "Carpeta" : "Vista previa no disponible"}
-                  </span>
-                </span>
-              </span>
-
-              {/* Información inferior */}
-              <span className="flex h-[64px] items-center gap-3 border-t border-aster-border/70 px-4">
-                <FileGlyph kind={info.kind} size={23} className={`shrink-0 ${info.tone}`} />
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-semibold text-aster-text">
-                    {hit.name}
-                  </span>
-                  <span className="block truncate text-[11px] text-aster-muted">
-                    {info.label} · {hit.sizeLabel}
-                  </span>
-                </span>
-              </span>
-            </button>
-          );
-        })}
+        {hits.map((hit) => (
+          <FileCard
+            key={hit.path}
+            hit={hit}
+            onReveal={onReveal}
+            onResult={report}
+          />
+        ))}
       </div>
 
       {hits.length === 0 && (
         <p className="py-8 text-center text-sm text-aster-muted">
           No se encontraron archivos.
-        </p>
-      )}
-      {hits.length > shown.length && (
-        <p className="text-[11px] text-aster-muted">
-          +{hits.length - shown.length} más (ver el texto de arriba).
         </p>
       )}
       {notice && (
