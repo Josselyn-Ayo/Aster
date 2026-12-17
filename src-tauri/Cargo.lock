@@ -80,6 +80,7 @@ dependencies = [
  "chrono",
  "criterion",
  "dotenvy",
+ "flate2",
  "futures-util",
  "image",
  "known-folders",

@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
+use flate2::read::DeflateDecoder;
 use image::imageops::FilterType;
 use serde::Serialize;
 use tauri::State;
@@ -25,14 +26,14 @@ use crate::policy::{self, all_roots, ensure_permitted, roots_for_scope};
 use crate::state::{now_ms, AppState, Inner};
 
 /** Tope duro de resultados, aunque el frontend pida más. */
-const MAX_RESULTS: u32 = 200;
+const MAX_RESULTS: u32 = 500;
 
 /**
  * Cuántas entradas (archivos y carpetas) se inspeccionan como máximo en una
  * búsqueda. El recorrido es por niveles, así que un árbol enorme no impide
  * encontrar un archivo que está en un primer nivel.
  */
-const MAX_ENTRIES: usize = 20_000;
+const MAX_ENTRIES: usize = 50_000;
 
 /**
  * Carpetas de trabajo que no aportan resultados útiles al usuario y que sí
@@ -127,13 +128,31 @@ fn matches(name: &str, query: &str) -> bool {
     }
 
     // 4. Búsqueda por palabras clave significativas (subcadena parcial y raíces)
+    let (matched, total) = count_matched_tokens(&compact_name, &norm_query);
+    match total {
+        0 => false,
+        1 | 2 => matched == total, // palabras cortas: exigir el 100%
+        3 | 4 => matched >= total - 1, // 3-4 tokens: tolera 1 fallo
+        _ => {
+            // 5+ tokens (consulta larga): umbral del 60%
+            matched * 10 >= total * 6
+        }
+    }
+}
+
+/**
+ * Cuenta cuántas palabras clave de la consulta aparecen en el nombre compacto.
+ * Devuelve `(coincidencias, total)`; se usa también para el segundo pase laxo
+ * (consultas de varias palabras donde solo coincide una parte).
+ */
+fn count_matched_tokens(compact_name: &str, norm_query: &str) -> (usize, usize) {
     let tokens: Vec<&str> = norm_query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .collect();
 
     if tokens.is_empty() {
-        return false;
+        return (0, 0);
     }
 
     // Filtra stop-words; si todos son stop-words, los incluye todos
@@ -178,15 +197,28 @@ fn matches(name: &str, query: &str) -> bool {
         }
     }
 
-    let total = tokens_to_check.len();
-    match total {
-        0 => false,
-        1 | 2 => matched == total, // palabras cortas: exigir el 100%
-        3 | 4 => matched >= total - 1, // 3-4 tokens: tolera 1 fallo
-        _ => {
-            // 5+ tokens (consulta larga): umbral del 60%
-            matched * 10 >= total * 6
-        }
+    (matched, tokens_to_check.len())
+}
+
+/**
+ * Coincidencia laxa para consultas de varias palabras: acepta nombres donde
+ * aparece al menos una palabra clave (p. ej. «informe tesis» encuentra
+ * «tesis_final.docx»). Solo se usa como relleno si la búsqueda estricta no
+ * llena el límite pedido.
+ */
+fn loose_match_count(name: &str, query: &str) -> Option<usize> {
+    let q = query.trim();
+    if q.is_empty() || q.starts_with('.') {
+        return None;
+    }
+    let norm_name = normalize_str(name);
+    let compact_name: String = norm_name.chars().filter(|c| c.is_alphanumeric()).collect();
+    let norm_query = normalize_str(q);
+    let (matched, total) = count_matched_tokens(&compact_name, &norm_query);
+    if total >= 2 && matched >= 1 && matched < total {
+        Some(matched)
+    } else {
+        None
     }
 }
 
@@ -252,7 +284,7 @@ pub fn find_files(
     let profile = state.profile()?;
     ensure_permitted(&profile, "find_files")?;
 
-    let limit = request.limit.unwrap_or(25).clamp(1, MAX_RESULTS);
+    let limit = request.limit.unwrap_or(100).clamp(1, MAX_RESULTS);
     let scope = request.scope.as_deref().unwrap_or("all");
 
     // Se pueden pasar las búsquedas explícitamente por una de las raíces.
@@ -309,15 +341,21 @@ pub fn search_files(
     let canonical_roots: Vec<PathBuf> = queue.iter().map(|(dir, _)| dir.clone()).collect();
 
     let mut hits: Vec<FileHit> = Vec::new();
+    let mut loose_hits: Vec<(usize, FileHit)> = Vec::new();
     let mut visited = 0usize;
+    let max_collect = MAX_RESULTS as usize;
 
+    // No se corta el recorrido al alcanzar `limit`: se siguen inspeccionando
+    // entradas (hasta MAX_ENTRIES) para poder ordenar por relevancia y así un
+    // archivo exacto más profundo no queda fuera porque antes aparecieron
+    // muchos resultados parciales superficiales.
     'search: while let Some((dir, dir_scope)) = queue.pop_front() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             // Sin permisos o la carpeta desapareció entre pasadas.
             continue;
         };
         for entry in entries.flatten() {
-            if visited >= MAX_ENTRIES || hits.len() as u32 >= limit {
+            if visited >= MAX_ENTRIES || hits.len() >= max_collect {
                 break 'search;
             }
             visited += 1;
@@ -346,20 +384,60 @@ pub fn search_files(
             if let Some(hit) = to_hit(&path, dir_scope) {
                 if matches(&hit.name, query) {
                     hits.push(hit);
+                } else if loose_hits.len() < max_collect {
+                    if let Some(matched) = loose_match_count(&hit.name, query) {
+                        loose_hits.push((matched, hit));
+                    }
                 }
             }
         }
     }
 
-    // El nombre exacto pedido primero; luego carpetas; a igualdad, lo más
-    // reciente arriba.
+    // El nombre exacto pedido primero, luego los que empiezan por la consulta,
+    // luego carpetas; a igualdad, lo más reciente arriba.
     hits.sort_by(|a, b| {
-        is_exact_name(&b.name, query)
-            .cmp(&is_exact_name(&a.name, query))
+        name_rank(&b.name, query)
+            .cmp(&name_rank(&a.name, query))
             .then_with(|| b.is_directory.cmp(&a.is_directory))
             .then_with(|| b.modified_at.cmp(&a.modified_at))
     });
+
+    let wanted = limit as usize;
+    // Si la búsqueda estricta no llenó el límite, se completa con coincidencias
+    // parciales de consultas de varias palabras (más palabras coincidentes
+    // primero). Así «informe tesis» también encuentra «tesis_final.docx».
+    if hits.len() < wanted && !loose_hits.is_empty() {
+        loose_hits.sort_by(|(ma, a), (mb, b)| {
+            mb.cmp(ma)
+                .then_with(|| name_rank(&b.name, query).cmp(&name_rank(&a.name, query)))
+                .then_with(|| b.is_directory.cmp(&a.is_directory))
+                .then_with(|| b.modified_at.cmp(&a.modified_at))
+        });
+        let remaining = wanted - hits.len();
+        hits.extend(
+            loose_hits
+                .into_iter()
+                .take(remaining)
+                .map(|(_, hit)| hit),
+        );
+    }
+    hits.truncate(wanted);
     Ok(hits)
+}
+
+/// Prioridad del nombre frente a la consulta: 2 exacto, 1 empieza por ella, 0 resto.
+fn name_rank(name: &str, query: &str) -> u8 {
+    if is_exact_name(name, query) {
+        2
+    } else {
+        let norm_name = normalize_str(name);
+        let norm_query = normalize_str(query.trim());
+        if !norm_query.is_empty() && norm_name.starts_with(&norm_query) {
+            1
+        } else {
+            0
+        }
+    }
 }
 
 /// ¿El nombre coincide exactamente con la consulta, con extensión o sin ella?
@@ -1051,15 +1129,17 @@ mod tests {
     }
 
     #[test]
-    fn text_preview_reads_only_the_head_of_the_file() {
+    fn preview_of_text_files_returns_no_text() {
+        // Las tarjetas nunca muestran letras del contenido: si no hay imagen,
+        // el frontend pinta el logo del formato.
         let base = std::env::temp_dir().join(format!("aster_textprev_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let file = base.join("notas.txt");
-        std::fs::write(&file, "á".repeat(5000)).unwrap();
+        std::fs::write(&file, "Contenido que no debe aparecer como vista previa").unwrap();
 
-        let text = text_preview(&file).unwrap();
-        assert_eq!(text.chars().count(), PREVIEW_TEXT_CHARS);
+        let preview = preview_of(&file).unwrap();
+        assert!(preview.data_url.is_none());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1078,7 +1158,6 @@ mod tests {
         let preview = preview_of(&file).unwrap();
         let data_url = preview.data_url.expect("debe traer miniatura");
         assert!(data_url.starts_with("data:image/jpeg;base64,"));
-        assert!(preview.text.is_none());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1088,12 +1167,128 @@ mod tests {
         let base = std::env::temp_dir().join(format!("aster_empty_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        let file = base.join("contrato.docx");
-        std::fs::write(&file, b"binario").unwrap();
+        let file = base.join("contrato.bin");
+        std::fs::write(&file, [0u8, 1, 2, 3, 0, 255, 128, 64]).unwrap();
 
         let preview = preview_of(&file).unwrap();
         assert!(preview.data_url.is_none());
-        assert!(preview.text.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deep_exact_match_wins_over_shallow_partial_matches() {
+        // Regresión: antes el recorrido se detenía al juntar `limit` resultados
+        // parciales en la raíz, así que un archivo exacto en una subcarpeta
+        // nunca llegaba a devolverse.
+        let base = std::env::temp_dir().join(format!("aster_rank_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Carpeta")).unwrap();
+        for i in 0..30 {
+            std::fs::write(base.join(format!("informe-{i:02}.pdf")), b"x").unwrap();
+        }
+        std::fs::write(base.join("Carpeta").join("informe.pdf"), b"x").unwrap();
+
+        let hits = search_files(&[base.clone()], "informe", 5, false).unwrap();
+        assert_eq!(hits.len(), 5);
+        assert_eq!(hits[0].name, "informe.pdf");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn partial_multiword_query_fills_remaining_results() {
+        let base = std::env::temp_dir().join(format!("aster_loose_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("tesis_final.docx"), b"x").unwrap();
+
+        let hits = search_files(&[base.clone()], "informe tesis", 5, false).unwrap();
+        assert!(hits.iter().any(|hit| hit.name == "tesis_final.docx"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Construye un ZIP mínimo con una entrada almacenada (sin compresión).
+    fn write_stored_zip(path: &Path, filename: &str, content: &[u8]) {
+        let name = filename.as_bytes();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(content);
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name);
+        let cd_size = out.len() as u32 - cd_offset;
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn shell_thumbnail_pipeline_returns_image_data_url() {
+        let base = std::env::temp_dir().join(format!("aster_shellprev_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("muestra.png");
+        image::RgbImage::from_pixel(320, 200, image::Rgb([20, 140, 220]))
+            .save(&file)
+            .unwrap();
+
+        let url = shell_thumbnail_data_url(&file, false).expect("el shell debe devolver miniatura");
+        assert!(
+            url.starts_with("data:image/jpeg;base64,") || url.starts_with("data:image/png;base64,"),
+            "data URL inesperada: {}",
+            &url[..url.len().min(40)]
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn docx_embedded_thumbnail_is_used_as_cover_image() {
+        let base = std::env::temp_dir().join(format!("aster_docxthumb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("portada.docx");
+        // Cabecera JPEG mínima: basta con comprobar que se devuelve como imagen.
+        let embedded = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        write_stored_zip(&file, "docProps/thumbnail.jpeg", &embedded);
+
+        let url = embedded_office_thumbnail_data_url(&file).expect("debe extraer la miniatura");
+        assert!(url.starts_with("data:image/jpeg;base64,"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1109,33 +1304,28 @@ const PREVIEW_MAX_WIDTH: u32 = 480;
 const PREVIEW_JPEG_QUALITY: u8 = 75;
 /** Tope de lectura para no decodificar archivos enormes en la vista previa. */
 const PREVIEW_MAX_INPUT_BYTES: u64 = 40 * 1024 * 1024;
-/** Caracteres que se muestran como vista previa de un archivo de texto. */
-const PREVIEW_TEXT_CHARS: usize = 700;
 
-/// Vista previa de un resultado de búsqueda.
+/// Vista previa de un resultado de búsqueda: solo imagen (portada o miniatura).
+/// Si no hay imagen, el frontend dibuja el logo del formato del archivo.
 #[derive(Serialize)]
 pub struct FilePreview {
     /// Imagen lista para usar en `src` (`data:image/jpeg;base64,...`).
     #[serde(rename = "dataUrl")]
     pub data_url: Option<String>,
-    /// Primeras líneas de un archivo de texto plano.
-    pub text: Option<String>,
 }
 
 impl FilePreview {
     fn empty() -> Self {
-        Self {
-            data_url: None,
-            text: None,
-        }
+        Self { data_url: None }
     }
 }
 
-/// Devuelve una miniatura de la imagen o un fragmento del texto del archivo.
+/// Devuelve una miniatura/portada de la imagen o del documento si existe.
 ///
-/// Se genera bajo demanda (una llamada por tarjeta) para no penalizar la
-/// búsqueda: recorrer el disco debe seguir siendo barato. La ruta se revalida
-/// contra las carpetas autorizadas igual que `reveal_in_folder`.
+/// Nunca devuelve texto: las tarjetas muestran la imagen del contenido o, si
+/// no hay ninguna, el logo del formato. Se genera bajo demanda (una llamada por
+/// tarjeta) para no penalizar la búsqueda. La ruta se revalida contra las
+/// carpetas autorizadas igual que `reveal_in_folder`.
 #[tauri::command]
 pub async fn file_preview(state: State<'_, AppState>, path: String) -> Result<FilePreview, String> {
     paths::ensure_plain_text(&path, "ruta")?;
@@ -1148,7 +1338,14 @@ pub async fn file_preview(state: State<'_, AppState>, path: String) -> Result<Fi
     preview_of(&resolved)
 }
 
+/// Tope de tamaño para leer documentos usados en la vista previa.
+const PREVIEW_DOC_MAX_BYTES: u64 = 30 * 1024 * 1024;
+/// Tope de bytes descomprimidos de un ZIP/stream para no agotar memoria.
+const PREVIEW_DECOMPRESSED_MAX: usize = 3 * 1024 * 1024;
+
 /// Elige la mejor vista previa posible según la extensión del archivo.
+/// Solo devuelve imágenes: si no hay miniatura o portada, la tarjeta pinta el
+/// logo del formato (nunca texto del contenido).
 fn preview_of(path: &Path) -> Result<FilePreview, String> {
     let ext = path
         .extension()
@@ -1165,11 +1362,10 @@ fn preview_of(path: &Path) -> Result<FilePreview, String> {
         // Formatos que el crate `image` decodifica: se reducen a miniatura JPEG.
         "png" | "jpg" | "jpeg" => Ok(FilePreview {
             data_url: Some(thumbnail_data_url(path)?),
-            text: None,
         }),
         // Formatos que WebView2 pinta directamente y que el crate no decodifica:
         // se envían tal cual, con un tope de tamaño.
-        "gif" | "bmp" | "webp" => {
+        "gif" | "bmp" | "webp" | "svg" | "ico" => {
             if meta.len() > PREVIEW_MAX_INPUT_BYTES {
                 return Ok(FilePreview::empty());
             }
@@ -1178,21 +1374,377 @@ fn preview_of(path: &Path) -> Result<FilePreview, String> {
             let mime = match ext.as_str() {
                 "gif" => "image/gif",
                 "bmp" => "image/bmp",
-                _ => "image/webp",
+                "webp" => "image/webp",
+                "svg" => "image/svg+xml",
+                _ => "image/x-icon",
             };
             Ok(FilePreview {
                 data_url: Some(format!(
                     "data:{mime};base64,{}",
                     base64::engine::general_purpose::STANDARD.encode(bytes)
                 )),
-                text: None,
             })
         }
-        "txt" | "md" | "log" | "csv" | "json" | "xml" => Ok(FilePreview {
-            data_url: None,
-            text: Some(text_preview(path)?),
-        }),
+        // Documentos y presentaciones: portada real que genera Windows (PDF,
+        // Office, OpenDocument, RTF…), miniatura incrustada o icono del shell.
+        "pdf" | "doc" | "docx" | "docm" | "xls" | "xlsx" | "xlsm" | "ppt" | "pptx"
+        | "pptm" | "odt" | "ods" | "odp" | "rtf" | "ofd" | "xps" | "epub" => {
+            if meta.len() > PREVIEW_DOC_MAX_BYTES {
+                return Ok(FilePreview::empty());
+            }
+            document_preview(path)
+        }
+        // Vídeos y audio: miniatura/portada del shell de Windows.
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "mp3" | "wav" | "flac" | "m4a"
+        | "ogg" => {
+            if meta.len() > PREVIEW_MAX_INPUT_BYTES {
+                return Ok(FilePreview::empty());
+            }
+            match shell_thumbnail_data_url(path, true) {
+                Some(data_url) => Ok(FilePreview {
+                    data_url: Some(data_url),
+                }),
+                None => Ok(FilePreview::empty()),
+            }
+        }
+        // Texto, código, carpetas comprimidas y desconocidos: sin imagen, la
+        // tarjeta muestra el logo del formato.
         _ => Ok(FilePreview::empty()),
+    }
+}
+
+/* ------------------- Portadas / miniaturas del shell -------------------- */
+
+/// Vista previa de un documento: portada real (miniatura del shell), miniatura
+/// incrustada en el documento o icono grande del shell. Si no hay imagen, se
+/// devuelve vacío para que el frontend pinte el logo del formato.
+fn document_preview(path: &Path) -> Result<FilePreview, String> {
+    // 1) Portada real generada por el shell (primera página/viñeta).
+    if let Some(data_url) = shell_thumbnail_data_url(path, false) {
+        return Ok(FilePreview {
+            data_url: Some(data_url),
+        });
+    }
+    // 2) Miniatura guardada dentro del documento Office.
+    if let Some(data_url) = embedded_office_thumbnail_data_url(path) {
+        return Ok(FilePreview {
+            data_url: Some(data_url),
+        });
+    }
+    // 3) Icono grande del shell como imagen.
+    if let Some(data_url) = shell_thumbnail_data_url(path, true) {
+        return Ok(FilePreview {
+            data_url: Some(data_url),
+        });
+    }
+    Ok(FilePreview::empty())
+}
+
+/// Miniatura que algunos documentos Office guardan dentro del ZIP
+/// (`docProps/thumbnail.jpeg`). Es la portada que muestra el Explorador.
+fn embedded_office_thumbnail_data_url(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let entries = list_zip_entries(&bytes)?;
+    let entry = entries.iter().find(|entry| {
+        let name = entry.name.to_ascii_lowercase();
+        name == "docprops/thumbnail.jpeg"
+            || name == "docprops/thumbnail.jpg"
+            || name == "docprops/thumbnail.png"
+    })?;
+    let data = read_zip_entry(&bytes, entry)?;
+    if data.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mime = if entry.name.to_ascii_lowercase().ends_with(".png") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&data)
+    ))
+}
+
+/// Pide al shell de Windows la miniatura (portada) o el icono grande del
+/// archivo. Es lo mismo que usa el Explorador para pintar la vista previa.
+#[cfg(windows)]
+fn shell_thumbnail_data_url(path: &Path, allow_icon: bool) -> Option<String> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+    };
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        SHCreateItemFromParsingName, IShellItemImageFactory, SIIGBF, SIIGBF_BIGGERSIZEOK,
+        SIIGBF_SCALEUP, SIIGBF_THUMBNAILONLY,
+    };
+
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init.is_ok();
+        let result = (|| -> Option<String> {
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let factory: IShellItemImageFactory =
+                SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>).ok()?;
+            let size = SIZE {
+                cx: PREVIEW_MAX_WIDTH as i32,
+                cy: PREVIEW_MAX_WIDTH as i32,
+            };
+            // Primero solo miniatura real (portada); si el archivo no tiene
+            // proveedor de miniaturas, se acepta el icono grande del shell.
+            let flags = SIIGBF(
+                SIIGBF_THUMBNAILONLY.0 | SIIGBF_BIGGERSIZEOK.0 | SIIGBF_SCALEUP.0,
+            );
+            let hbitmap: HBITMAP = match factory.GetImage(size, flags) {
+                Ok(hbitmap) => hbitmap,
+                Err(_) if allow_icon => {
+                    let fallback = SIIGBF(SIIGBF_BIGGERSIZEOK.0 | SIIGBF_SCALEUP.0);
+                    factory.GetImage(size, fallback).ok()?
+                }
+                Err(_) => return None,
+            };
+            if hbitmap.is_invalid() {
+                return None;
+            }
+            let bitmap = (|| -> Option<String> {
+                let mut info = BITMAP::default();
+                if GetObjectW(
+                    HGDIOBJ(hbitmap.0),
+                    size_of::<BITMAP>() as i32,
+                    Some(&mut info as *mut _ as *mut c_void),
+                ) == 0
+                {
+                    return None;
+                }
+                let width = info.bmWidth;
+                let height = info.bmHeight;
+                if width <= 0 || height <= 0 || width > 2048 || height > 2048 {
+                    return None;
+                }
+                let hdc = CreateCompatibleDC(None);
+                if hdc.is_invalid() {
+                    return None;
+                }
+                let mut bmi = BITMAPINFO::default();
+                bmi.bmiHeader = BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height, // filas de arriba abajo
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                };
+                let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+                let lines = GetDIBits(
+                    hdc,
+                    hbitmap,
+                    0,
+                    height as u32,
+                    Some(pixels.as_mut_ptr() as *mut c_void),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                let _ = DeleteDC(hdc);
+                if lines == 0 {
+                    return None;
+                }
+                let any_alpha = pixels.chunks_exact(4).any(|p| p[3] != 0);
+                let not_all_opaque = pixels.chunks_exact(4).any(|p| p[3] != 255);
+                if any_alpha && not_all_opaque {
+                    // La miniatura trae transparencia: se conserva en PNG.
+                    let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+                    for p in pixels.chunks_exact(4) {
+                        let alpha = p[3] as u32;
+                        let unpremultiply = |v: u8| -> u8 {
+                            if alpha > 0 && alpha < 255 {
+                                (((v as u32) * 255) / alpha).min(255) as u8
+                            } else {
+                                v
+                            }
+                        };
+                        rgba.extend_from_slice(&[
+                            unpremultiply(p[2]),
+                            unpremultiply(p[1]),
+                            unpremultiply(p[0]),
+                            p[3],
+                        ]);
+                    }
+                    let img = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
+                    encode_png_data_url(img)
+                } else {
+                    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+                    for p in pixels.chunks_exact(4) {
+                        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+                    }
+                    let img = image::RgbImage::from_raw(width as u32, height as u32, rgb)?;
+                    encode_jpeg_data_url(&img, 82)
+                }
+            })();
+            let _ = DeleteObject(HGDIOBJ(hbitmap.0));
+            bitmap
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_thumbnail_data_url(_path: &Path, _allow_icon: bool) -> Option<String> {
+    None
+}
+
+fn encode_jpeg_data_url(image: &image::RgbImage, quality: u8) -> Option<String> {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buffer);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality)
+        .encode_image(image)
+        .ok()?;
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&buffer)
+    ))
+}
+
+fn encode_png_data_url(image: image::RgbaImage) -> Option<String> {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buffer);
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut cursor, image::ImageOutputFormat::Png)
+        .ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&buffer)
+    ))
+}
+
+/* ------------------------- Office / OpenDocument ------------------------- */
+
+/// Entrada del directorio central de un ZIP.
+struct ZipEntry {
+    name: String,
+    method: u16,
+    comp_size: usize,
+    local_offset: usize,
+}
+
+fn list_zip_entries(bytes: &[u8]) -> Option<Vec<ZipEntry>> {
+    if bytes.len() < 22 {
+        return None;
+    }
+    // Busca el End Of Central Directory (puede haber hasta 64 KB de comentario).
+    let min = bytes.len().saturating_sub(65557);
+    let mut eocd = None;
+    let mut i = bytes.len() - 22;
+    loop {
+        if &bytes[i..i + 4] == b"PK\x05\x06" {
+            let comment_len = u16::from_le_bytes([bytes[i + 20], bytes[i + 21]]) as usize;
+            if i + 22 + comment_len <= bytes.len() {
+                eocd = Some(i);
+                break;
+            }
+        }
+        if i == min {
+            break;
+        }
+        i -= 1;
+    }
+    let eocd = eocd?;
+    let count = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        bytes[eocd + 12],
+        bytes[eocd + 13],
+        bytes[eocd + 14],
+        bytes[eocd + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        bytes[eocd + 16],
+        bytes[eocd + 17],
+        bytes[eocd + 18],
+        bytes[eocd + 19],
+    ]) as usize;
+    let end = cd_offset.checked_add(cd_size)?.min(bytes.len());
+    let mut pos = cd_offset;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        if pos + 46 > bytes.len() || &bytes[pos..pos + 4] != b"PK\x01\x02" {
+            break;
+        }
+        let method = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]);
+        let comp_size = u32::from_le_bytes([
+            bytes[pos + 20],
+            bytes[pos + 21],
+            bytes[pos + 22],
+            bytes[pos + 23],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]) as usize;
+        let local_offset = u32::from_le_bytes([
+            bytes[pos + 42],
+            bytes[pos + 43],
+            bytes[pos + 44],
+            bytes[pos + 45],
+        ]) as usize;
+        if pos + 46 + name_len > bytes.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&bytes[pos + 46..pos + 46 + name_len])
+            .replace('\\', "/");
+        entries.push(ZipEntry {
+            name,
+            method,
+            comp_size,
+            local_offset,
+        });
+        pos = pos
+            .saturating_add(46 + name_len + extra_len + comment_len);
+        if pos > end && pos > bytes.len() {
+            break;
+        }
+    }
+    Some(entries)
+}
+
+fn read_zip_entry(bytes: &[u8], entry: &ZipEntry) -> Option<Vec<u8>> {
+    let off = entry.local_offset;
+    if off + 30 > bytes.len() || &bytes[off..off + 4] != b"PK\x03\x04" {
+        return None;
+    }
+    let name_len = u16::from_le_bytes([bytes[off + 26], bytes[off + 27]]) as usize;
+    let extra_len = u16::from_le_bytes([bytes[off + 28], bytes[off + 29]]) as usize;
+    let start = off.checked_add(30 + name_len + extra_len)?;
+    let end = start.checked_add(entry.comp_size)?;
+    if end > bytes.len() {
+        return None;
+    }
+    let raw = &bytes[start..end];
+    match entry.method {
+        0 => Some(raw.to_vec()),
+        8 => {
+            let decoder = DeflateDecoder::new(raw);
+            let mut out = Vec::new();
+            decoder
+                .take(PREVIEW_DECOMPRESSED_MAX as u64)
+                .read_to_end(&mut out)
+                .ok()?;
+            Some(out)
+        }
+        _ => None,
     }
 }
 
@@ -1227,23 +1779,6 @@ fn thumbnail_data_url(path: &Path) -> Result<String, String> {
         "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(&buffer)
     ))
-}
-
-/// Primeros caracteres de un archivo de texto, sin leerlo entero.
-fn text_preview(path: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
-    // 4 KB cubren de sobra los caracteres que se muestran, incluso en UTF-8.
-    let mut buffer = Vec::new();
-    file.take(4096)
-        .read_to_end(&mut buffer)
-        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
-    Ok(String::from_utf8_lossy(&buffer)
-        .chars()
-        .take(PREVIEW_TEXT_CHARS)
-        .collect::<String>()
-        .trim_end()
-        .to_string())
 }
 
 /* ------------------------------------------------------------------ */

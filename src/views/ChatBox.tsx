@@ -312,6 +312,85 @@ function describeHit(hit: FileHit): {
   };
 }
 
+/** Logo del formato del archivo, usado cuando no hay imagen de vista previa. */
+function FileFormatBadge({
+  hit,
+  kind,
+  pulse = false,
+}: {
+  hit: FileHit;
+  kind: "text" | "sheet" | "image" | "folder" | "file";
+  pulse?: boolean;
+}) {
+  if (hit.isDirectory) {
+    return (
+      <div className="flex flex-col items-center justify-center px-3 text-center">
+        <FileGlyph
+          kind="folder"
+          size={54}
+          className={`text-aster-accent2 opacity-90 transition group-hover:opacity-100 ${
+            pulse ? "animate-pulse opacity-50" : ""
+          }`}
+        />
+      </div>
+    );
+  }
+
+  const ext = hit.name.includes(".")
+    ? hit.name.split(".").pop()!.toLowerCase()
+    : "";
+  const badge = formatBadge(ext);
+
+  return (
+    <div
+      className={`flex h-[92px] w-[74px] flex-col items-center justify-center rounded-2xl border border-white/15 shadow-lg ${badge.color} transition group-hover:scale-[1.03] ${
+        pulse ? "animate-pulse opacity-50" : ""
+      }`}
+    >
+      <FileGlyph kind={kind} size={26} className="text-white/90" />
+      <span className="mt-1 select-none text-[13px] font-black uppercase tracking-wide text-white">
+        {badge.label}
+      </span>
+    </div>
+  );
+}
+
+/** Etiqueta y color del logo según la extensión del archivo. */
+function formatBadge(ext: string): { label: string; color: string } {
+  if (ext === "pdf") return { label: "PDF", color: "bg-red-600" };
+  if (["doc", "docx", "docm", "odt", "rtf"].includes(ext)) {
+    return { label: ext.toUpperCase(), color: "bg-blue-600" };
+  }
+  if (["xls", "xlsx", "xlsm", "csv", "ods", "tsv"].includes(ext)) {
+    return { label: ext.toUpperCase(), color: "bg-emerald-600" };
+  }
+  if (["ppt", "pptx", "pptm", "odp"].includes(ext)) {
+    return { label: ext.toUpperCase(), color: "bg-orange-600" };
+  }
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "heic", "tif", "tiff"].includes(ext)) {
+    return { label: ext.toUpperCase() || "IMG", color: "bg-violet-600" };
+  }
+  if (["mp4", "mkv", "avi", "mov", "webm", "wmv"].includes(ext)) {
+    return { label: "VIDEO", color: "bg-fuchsia-700" };
+  }
+  if (["mp3", "wav", "ogg", "flac", "m4a", "aac"].includes(ext)) {
+    return { label: "AUDIO", color: "bg-teal-600" };
+  }
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) {
+    return { label: ext.toUpperCase(), color: "bg-amber-700" };
+  }
+  if (["exe", "msi", "bat", "cmd", "ps1", "sh"].includes(ext)) {
+    return { label: ext.toUpperCase(), color: "bg-slate-700" };
+  }
+  if (["txt", "md", "log", "json", "xml", "html", "htm"].includes(ext)) {
+    return { label: ext.toUpperCase() || "TXT", color: "bg-sky-800" };
+  }
+  return {
+    label: (ext || "FILE").slice(0, 5).toUpperCase(),
+    color: "bg-slate-600",
+  };
+}
+
 /** Tarjeta de un resultado: miniatura real, datos completos y botón «Revelar». */
 function FileCard({
   hit,
@@ -373,25 +452,8 @@ function FileCard({
             alt={`Vista previa de ${hit.name}`}
             className="h-full w-full object-contain p-2"
           />
-        ) : preview?.text ? (
-          <pre className="select-text h-full w-full overflow-hidden whitespace-pre-wrap break-words px-3 py-2 text-left font-mono text-[10px] leading-snug text-aster-muted">
-            {preview.text}
-          </pre>
         ) : (
-          <div className="flex flex-col items-center gap-2 px-3 text-center">
-            <FileGlyph
-              kind={info.kind}
-              size={35}
-              className={`${info.tone} opacity-80 transition group-hover:opacity-100`}
-            />
-            <span className="text-[11px] text-aster-muted">
-              {loading
-                ? "Cargando vista previa…"
-                : hit.isDirectory
-                  ? "Carpeta"
-                  : "Vista previa no disponible"}
-            </span>
-          </div>
+          <FileFormatBadge hit={hit} kind={info.kind} pulse={loading} />
         )}
       </div>
 
@@ -419,7 +481,12 @@ function FileCard({
   );
 }
 
-/** Resultados de find_files en tarjetas, todos los que devolvió la búsqueda. */
+/** Tarjetas visibles por página dentro de los resultados de búsqueda. */
+const FILE_HITS_PAGE_SIZE = 12;
+/** A partir de este número se avisa que la búsqueda alcanzó el tope. */
+const FILE_HITS_LIMIT_NOTICE = 200;
+
+/** Resultados de find_files en tarjetas, con botón «Ver más». */
 function FileHitsList({
   hits,
   onReveal,
@@ -429,11 +496,22 @@ function FileHitsList({
 }) {
   const [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(() =>
+    Math.min(FILE_HITS_PAGE_SIZE, hits.length),
+  );
+
+  // Una búsqueda nueva vuelve a mostrar solo la primera página.
+  useEffect(() => {
+    setVisibleCount(Math.min(FILE_HITS_PAGE_SIZE, hits.length));
+  }, [hits]);
 
   const report = (ok: boolean, message: string) => {
     setFailed(!ok);
     setNotice(message);
   };
+
+  const visibleHits = hits.slice(0, visibleCount);
+  const remaining = hits.length - visibleCount;
 
   return (
     <section className="mt-3 w-full select-text space-y-3">
@@ -444,8 +522,15 @@ function FileHitsList({
         </span>
       </div>
 
+      {hits.length > 0 && (
+        <p className="text-[11px] text-aster-muted">
+          Mostrando {visibleHits.length} de {hits.length}{" "}
+          {hits.length === 1 ? "resultado" : "resultados"}
+        </p>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {hits.map((hit) => (
+        {visibleHits.map((hit) => (
           <FileCard
             key={hit.path}
             hit={hit}
@@ -454,6 +539,34 @@ function FileHitsList({
           />
         ))}
       </div>
+
+      {remaining > 0 && (
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <button
+            onClick={() =>
+              setVisibleCount((count) =>
+                Math.min(hits.length, count + FILE_HITS_PAGE_SIZE),
+              )
+            }
+            className="rounded-xl border border-aster-border bg-aster-surface px-4 py-2 text-xs font-semibold text-aster-text transition hover:border-aster-accent hover:bg-aster-surface2"
+          >
+            Ver más resultados ({remaining} restantes)
+          </button>
+          <button
+            onClick={() => setVisibleCount(hits.length)}
+            className="rounded-xl border border-aster-border px-4 py-2 text-xs text-aster-muted transition hover:bg-aster-surface2 hover:text-aster-text"
+          >
+            Ver todos
+          </button>
+        </div>
+      )}
+
+      {hits.length >= FILE_HITS_LIMIT_NOTICE && (
+        <p className="text-center text-[11px] text-aster-muted">
+          Se muestran los primeros {hits.length} resultados. Si no encuentras el archivo,
+          prueba con un término más específico (por ejemplo, con su extensión).
+        </p>
+      )}
 
       {hits.length === 0 && (
         <p className="py-8 text-center text-sm text-aster-muted">

@@ -105,6 +105,8 @@ function parentDir(path: string): string {
 const now = () => performance.now();
 const since = (start: number) => Math.round(now() - start);
 const AUTOMATION_PREPARE_MS = 500;
+/** Resultados que se piden al backend por búsqueda local de archivos. */
+const FILE_SEARCH_LIMIT = 200;
 
 /** Traduce la excepción de una llamada IPC a un mensaje comprensible. */
 function errorMessage(error: unknown): string {
@@ -471,7 +473,7 @@ export class AsterController {
             query: intent.query,
             scope: intent.scope,
             foldersOnly: intent.foldersOnly,
-            limit: 25,
+            limit: FILE_SEARCH_LIMIT,
           });
           replyText = formatFileHits(hits, intent.query);
           attachedHits = hits;
@@ -569,7 +571,7 @@ export class AsterController {
       if (attachedReport || (attachedHits && attachedHits.length > 0)) {
         this.patchMessage(assistantId, {
           ...(attachedReport ? { systemReport: attachedReport } : {}),
-          ...(attachedHits?.length ? { fileHits: attachedHits.slice(0, 25) } : {}),
+          ...(attachedHits?.length ? { fileHits: attachedHits } : {}),
         });
       }
 
